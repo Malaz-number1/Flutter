@@ -1,0 +1,256 @@
+import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
+import 'package:malaz_app/helpers/shared_prefs.dart';
+import 'package:malaz_app/screens/home_screen.dart';
+import 'package:malaz_app/screens/login_screen.dart';
+import 'package:malaz_app/widgets/onboarding_progress_button.dart';
+
+import '../constants/app_colors.dart';
+import '../constants/app_strings.dart';
+import '../constants/app_images.dart';
+
+class OnboardingScreen3 extends StatefulWidget {
+  const OnboardingScreen3({super.key});
+
+  @override
+  State<OnboardingScreen3> createState() => _OnboardingScreen3State();
+}
+
+class _OnboardingScreen3State extends State<OnboardingScreen3>
+    with TickerProviderStateMixin {
+  static const Color _backgroundTop = Color(0xFFFFFFFF);
+  static const Color _backgroundBottom = Color(0xFFF7F8FC);
+
+  late AnimationController _controller;
+  late Animation<double> _fadeAnimation;
+  late Animation<Offset> _slideAnimation;
+
+  late AnimationController _arrowController;
+  late Animation<Offset> _arrowSlideAnimation;
+
+  @override
+  void initState() {
+    super.initState();
+
+    _controller = AnimationController(
+      duration: const Duration(milliseconds: 1200),
+      vsync: this,
+    );
+
+    _fadeAnimation = Tween<double>(begin: 0.0, end: 1.0).animate(
+      CurvedAnimation(parent: _controller, curve: Curves.easeIn),
+    );
+
+    _slideAnimation = Tween<Offset>(
+      begin: const Offset(0, 0.3),
+      end: Offset.zero,
+    ).animate(
+      CurvedAnimation(parent: _controller, curve: Curves.easeOutCubic),
+    );
+
+    _arrowController = AnimationController(
+      duration: const Duration(milliseconds: 1000),
+      vsync: this,
+    )..repeat(reverse: true);
+
+    _arrowSlideAnimation = Tween<Offset>(
+      begin: Offset.zero,
+      end: const Offset(-0.15, 0),
+    ).animate(
+      CurvedAnimation(
+        parent: _arrowController,
+        curve: Curves.easeInOut,
+      ),
+    );
+
+    _controller.forward();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _redirectIfLoggedIn();
+    });
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    _arrowController.dispose();
+    super.dispose();
+  }
+
+  void _redirectIfLoggedIn() {
+    if (!mounted || !SharedPrefs.isLoggedIn) {
+      return;
+    }
+
+    Navigator.pushAndRemoveUntil(
+      context,
+      MaterialPageRoute(builder: (context) => const HomeScreen()),
+      (route) => false,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final screenSize = MediaQuery.sizeOf(context);
+    final widthScale = (screenSize.width / 393).clamp(0.88, 1.0).toDouble();
+    final heightScale = (screenSize.height / 852).clamp(0.82, 1.0).toDouble();
+    final scale = widthScale < heightScale ? widthScale : heightScale;
+    final isCompact = screenSize.height < 780;
+    double scaled(double value) => value * scale;
+
+    final imageHeight = scaled(isCompact ? 214.0 : 240.0);
+    final titleFontSize = scaled(isCompact ? 25.0 : 27.0);
+    final descriptionFontSize = scaled(isCompact ? 15.5 : 17.0);
+    final skipFontSize = scaled(isCompact ? 20.0 : 22.0);
+    final buttonSize = scaled(56.0);
+
+    return Scaffold(
+      body: Container(
+        decoration: const BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [
+              _backgroundTop,
+              _backgroundBottom,
+            ],
+          ),
+        ),
+        child: SafeArea(
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(
+              scaled(24),
+              scaled(8),
+              scaled(24),
+              scaled(28),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Align(
+                  alignment: Alignment.topRight,
+                  child: GestureDetector(
+                    onTap: () {
+                      Navigator.pushReplacement(
+                        context,
+                        MaterialPageRoute(
+                          builder: (context) => const LoginScreen(),
+                        ),
+                      );
+                    },
+                    child: FadeTransition(
+                      opacity: _fadeAnimation,
+                      child: Text(
+                        AppStrings.skip,
+                        textDirection: TextDirection.rtl,
+                        style: GoogleFonts.cairo(
+                          fontSize: skipFontSize,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.splashButton,
+                          height: 1,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                Expanded(
+                  child: Column(
+                    children: [
+                      const Spacer(flex: 2),
+                      FadeTransition(
+                        opacity: _fadeAnimation,
+                        child: SlideTransition(
+                          position: _slideAnimation,
+                          child: Transform.translate(
+                            offset: Offset(0, scaled(isCompact ? -4 : -8)),
+                            child: SizedBox(
+                              width: double.infinity,
+                              height: imageHeight,
+                              child: Image.asset(
+                                AppImages.onboarding3,
+                                fit: BoxFit.contain,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      SizedBox(height: scaled(isCompact ? 38 : 48)),
+                      FadeTransition(
+                        opacity: _fadeAnimation,
+                        child: SlideTransition(
+                          position: _slideAnimation,
+                          child: Center(
+                            child: ConstrainedBox(
+                              constraints:
+                                  BoxConstraints(maxWidth: scaled(360)),
+                              child: Text(
+                                AppStrings.onboarding3Title,
+                                textDirection: TextDirection.rtl,
+                                textAlign: TextAlign.center,
+                                style: GoogleFonts.cairo(
+                                  fontSize: titleFontSize,
+                                  fontWeight: FontWeight.w700,
+                                  color: AppColors.splashButton,
+                                  height: 1.22,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      SizedBox(height: scaled(isCompact ? 16 : 20)),
+                      FadeTransition(
+                        opacity: _fadeAnimation,
+                        child: SlideTransition(
+                          position: _slideAnimation,
+                          child: Center(
+                            child: ConstrainedBox(
+                              constraints:
+                                  BoxConstraints(maxWidth: scaled(350)),
+                              child: Text(
+                                AppStrings.onboarding3Desc,
+                                textDirection: TextDirection.rtl,
+                                textAlign: TextAlign.center,
+                                style: GoogleFonts.cairo(
+                                  fontSize: descriptionFontSize,
+                                  color: AppColors.registerTitle,
+                                  height: 1.38,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const Spacer(flex: 3),
+                    ],
+                  ),
+                ),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: GestureDetector(
+                    onTap: () async {
+                      Navigator.pushReplacement(
+                        context,
+                        MaterialPageRoute(
+                          builder: (context) => const LoginScreen(),
+                        ),
+                      );
+                    },
+                    child: FadeTransition(
+                      opacity: _fadeAnimation,
+                      child: SlideTransition(
+                        position: _arrowSlideAnimation,
+                        child: OnboardingBackButton(
+                          size: buttonSize,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
