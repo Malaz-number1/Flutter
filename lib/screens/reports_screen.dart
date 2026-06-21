@@ -896,7 +896,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
               SizedBox(
                 width: textColumnWidth,
                 child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.end,
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
                       alert.title,
@@ -1036,7 +1036,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
               SizedBox(
                 width: textColumnWidth,
                 child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.end,
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
                       alert.title,

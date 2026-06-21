@@ -693,10 +693,10 @@ class _ChatbotScreenState extends State<ChatbotScreen>
     );
 
     return Align(
-      alignment: isUser ? Alignment.centerRight : Alignment.centerLeft,
+      alignment: isUser ? Alignment.centerLeft : Alignment.centerRight,
       child: Row(
         mainAxisSize: MainAxisSize.min,
-        textDirection: isUser ? TextDirection.rtl : TextDirection.ltr,
+        textDirection: isUser ? TextDirection.ltr : TextDirection.rtl,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Container(
@@ -816,7 +816,7 @@ class _ChatbotScreenState extends State<ChatbotScreen>
                         color: const Color(0xFF4A4A4A),
                       ),
                       decoration: InputDecoration(
-                        hintText: '${AppStrings.chatbotTypeMessage}...',
+                        hintText: '${AppStrings.chatbotTypeMessage}\u200F',
                         hintStyle: GoogleFonts.cairo(
                           fontSize: scaled(12),
                           fontWeight: FontWeight.w500,
