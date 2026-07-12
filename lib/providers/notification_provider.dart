@@ -1,6 +1,6 @@
 import 'package:flutter/foundation.dart';
-
 import '../utils/user_error_messages.dart';
+import '../services/api_service.dart';
 
 enum NotificationType {
   emergency,
@@ -12,11 +12,18 @@ class NotificationModel {
   final String id;
   final String text;
   final String time;
-  final String icon; // 'warning', 'check_circle', 'info'
-  final String iconColor; // 'orange', 'green', 'red'
+  final String icon;
+  final String iconColor;
   final NotificationType type;
   final DateTime createdAt;
   final bool isRead;
+  // Extra fields preserved from API response
+  final double? latitude;
+  final double? longitude;
+  final String? childId;
+  final String? locationName; // extracted from body e.g. "at جمصة, الدقهلية"
+  final String? audioUrl;
+  final String? audioFileName;
 
   NotificationModel({
     required this.id,
@@ -27,6 +34,12 @@ class NotificationModel {
     required this.type,
     required this.createdAt,
     this.isRead = false,
+    this.latitude,
+    this.longitude,
+    this.childId,
+    this.locationName,
+    this.audioUrl,
+    this.audioFileName,
   });
 
   NotificationModel copyWith({
@@ -38,6 +51,12 @@ class NotificationModel {
     NotificationType? type,
     DateTime? createdAt,
     bool? isRead,
+    double? latitude,
+    double? longitude,
+    String? childId,
+    String? locationName,
+    String? audioUrl,
+    String? audioFileName,
   }) {
     return NotificationModel(
       id: id ?? this.id,
@@ -48,10 +67,15 @@ class NotificationModel {
       type: type ?? this.type,
       createdAt: createdAt ?? this.createdAt,
       isRead: isRead ?? this.isRead,
+      latitude: latitude ?? this.latitude,
+      longitude: longitude ?? this.longitude,
+      childId: childId ?? this.childId,
+      locationName: locationName ?? this.locationName,
+      audioUrl: audioUrl ?? this.audioUrl,
+      audioFileName: audioFileName ?? this.audioFileName,
     );
   }
 
-  // Convert to JSON for API
   Map<String, dynamic> toJson() {
     return {
       'id': id,
@@ -62,32 +86,45 @@ class NotificationModel {
       'type': type.toString().split('.').last,
       'createdAt': createdAt.toIso8601String(),
       'isRead': isRead,
+      'latitude': latitude,
+      'longitude': longitude,
+      'childId': childId,
+      'locationName': locationName,
+      'audioUrl': audioUrl,
+      'audioFileName': audioFileName,
     };
   }
 
-  // Create from JSON from API
   factory NotificationModel.fromJson(Map<String, dynamic> json) {
     return NotificationModel(
-      id: json['id'] ?? '',
+      id: json['id']?.toString() ?? '',
       text: json['text'] ?? '',
       time: json['time'] ?? '',
       icon: json['icon'] ?? 'info',
       iconColor: json['iconColor'] ?? 'green',
       type: _parseNotificationType(json['type']),
-      createdAt:
-          DateTime.parse(json['createdAt'] ?? DateTime.now().toIso8601String()),
+      createdAt: DateTime.parse(
+        json['createdAt'] ?? DateTime.now().toIso8601String(),
+      ),
       isRead: json['isRead'] ?? false,
+      latitude: (json['latitude'] as num?)?.toDouble(),
+      longitude: (json['longitude'] as num?)?.toDouble(),
+      childId: json['childId']?.toString(),
+      locationName: json['locationName']?.toString(),
+      audioUrl: json['audioUrl']?.toString(),
+      audioFileName: json['audioFileName']?.toString(),
     );
   }
 
   static NotificationType _parseNotificationType(String? type) {
-    switch (type) {
-      case 'emergency':
+    switch (type?.toUpperCase()) {
+      case 'SOS':
+      case 'EMERGENCY':
+      case 'EMERGENCY_AUDIO':
         return NotificationType.emergency;
-      case 'daily':
-        return NotificationType.daily;
-      case 'weekly':
+      case 'WEEKLY':
         return NotificationType.weekly;
+      case 'DAILY':
       default:
         return NotificationType.daily;
     }
@@ -95,237 +132,212 @@ class NotificationModel {
 }
 
 class NotificationsProvider with ChangeNotifier {
+  final ApiService _api = ApiService();
+
   List<NotificationModel> _notifications = [];
   bool _isLoading = false;
   String? _error;
-  String? _dummyDataChildName;
 
   List<NotificationModel> get notifications => _notifications;
   bool get isLoading => _isLoading;
   String? get error => _error;
 
-  // Get notifications by type
   List<NotificationModel> getNotificationsByType(NotificationType type) {
     return _notifications.where((n) => n.type == type).toList();
   }
 
-  // Get emergency notifications
-  List<NotificationModel> get emergencyNotifications {
-    return getNotificationsByType(NotificationType.emergency);
-  }
+  List<NotificationModel> get emergencyNotifications =>
+      getNotificationsByType(NotificationType.emergency);
 
-  // Get daily notifications
-  List<NotificationModel> get dailyNotifications {
-    return getNotificationsByType(NotificationType.daily);
-  }
+  int get unreadCount => _notifications.where((n) => !n.isRead).length;
 
-  // Get weekly notifications
-  List<NotificationModel> get weeklyNotifications {
-    return getNotificationsByType(NotificationType.weekly);
-  }
+  int get unreadEmergencyCount =>
+      emergencyNotifications.where((n) => !n.isRead).length;
 
-  // Get unread notifications count
-  int get unreadCount {
-    return _notifications.where((n) => !n.isRead).length;
-  }
+  bool get hasEmergencyNotifications => emergencyNotifications.isNotEmpty;
 
-  // Get unread emergency count
-  int get unreadEmergencyCount {
-    return emergencyNotifications.where((n) => !n.isRead).length;
-  }
-
-  // Check if there are any emergency notifications
-  bool get hasEmergencyNotifications {
-    return emergencyNotifications.isNotEmpty;
-  }
-
-  void ensureDummyDataForChild(String? childName) {
-    final displayChildName = _normalizeChildName(childName);
-    if (_notifications.isEmpty || _dummyDataChildName != displayChildName) {
-      loadDummyData(childName: displayChildName);
-    }
-  }
-
-  // Load dummy data (for testing until API is ready)
-  void loadDummyData({String? childName}) {
-    final displayChildName = _normalizeChildName(childName);
-    _dummyDataChildName = displayChildName;
-    _notifications = [
-      // Emergency notifications
-      NotificationModel(
-        id: 'emg_1',
-        text: 'اقترب $displayChildName من حدود منطقة الامان المخصصه',
-        time: '10:03 ص',
-        icon: 'warning',
-        iconColor: 'orange',
-        type: NotificationType.emergency,
-        createdAt: DateTime.now().subtract(const Duration(hours: 2)),
-      ),
-      NotificationModel(
-        id: 'emg_2',
-        text:
-            'اقترب ميعاد انتهاء اليوم الدراسي لـ $displayChildName يرجى المتابعة لمصاحبته',
-        time: '11:45 ص',
-        icon: 'warning',
-        iconColor: 'orange',
-        type: NotificationType.emergency,
-        createdAt: DateTime.now().subtract(const Duration(hours: 1)),
-      ),
-
-      // Daily notifications
-      NotificationModel(
-        id: 'daily_1',
-        text: '$displayChildName وصل المدرسه بأمان',
-        time: '8:30 ص',
-        icon: 'check_circle',
-        iconColor: 'green',
-        type: NotificationType.daily,
-        createdAt: DateTime.now().subtract(const Duration(hours: 4)),
-      ),
-      NotificationModel(
-        id: 'daily_2',
-        text: '$displayChildName وصل المدرسه بأمان',
-        time: '8:30 ص',
-        icon: 'check_circle',
-        iconColor: 'green',
-        type: NotificationType.daily,
-        createdAt: DateTime.now().subtract(const Duration(hours: 4)),
-      ),
-      NotificationModel(
-        id: 'daily_3',
-        text: 'اقترب $displayChildName من حدود منطقة الامان المخصصه',
-        time: '10:03 ص',
-        icon: 'warning',
-        iconColor: 'orange',
-        type: NotificationType.daily,
-        createdAt: DateTime.now().subtract(const Duration(hours: 2)),
-      ),
-      NotificationModel(
-        id: 'daily_4',
-        text: 'الان $displayChildName داخل منطقة امان',
-        time: '10:35 ص',
-        icon: 'check_circle',
-        iconColor: 'green',
-        type: NotificationType.daily,
-        createdAt: DateTime.now().subtract(const Duration(hours: 2)),
-      ),
-      NotificationModel(
-        id: 'daily_5',
-        text:
-            'اقترب ميعاد انتهاء اليوم الدراسي لـ $displayChildName يرجى المتابعة لمصاحبته',
-        time: '11:45 ص',
-        icon: 'info',
-        iconColor: 'orange',
-        type: NotificationType.daily,
-        createdAt: DateTime.now().subtract(const Duration(hours: 1)),
-      ),
-      NotificationModel(
-        id: 'daily_6',
-        text: '$displayChildName في ميعاد انتهاء اليوم الدراسي',
-        time: '2:00 م',
-        icon: 'check_circle',
-        iconColor: 'green',
-        type: NotificationType.daily,
-        createdAt: DateTime.now(),
-      ),
-    ];
-    notifyListeners();
-  }
-
-  // Fetch notifications from API
   Future<void> fetchNotifications({String? childName}) async {
     _isLoading = true;
     _error = null;
     notifyListeners();
 
     try {
-      // TODO: Replace with actual API call
-      // final response = await ApiService.getNotifications();
-      // _notifications = response.map((json) => NotificationModel.fromJson(json)).toList();
+      debugPrint('[NotificationsProvider] GET /api/Notification ...');
+      final response = await _api.get('/api/Notification?page=1&pageSize=1000');
+      final data = response.data;
 
-      // For now, load dummy data
-      await Future.delayed(const Duration(seconds: 1)); // Simulate API delay
-      loadDummyData(childName: childName);
+      debugPrint('[NotificationsProvider] raw response type: ${data.runtimeType}');
 
-      _isLoading = false;
-      notifyListeners();
-    } catch (e) {
-      _error = UserErrorMessages.sanitize(e.toString());
-      _isLoading = false;
-      notifyListeners();
-    }
-  }
-
-  // Mark notification as read
-  Future<void> markAsRead(String notificationId) async {
-    try {
-      // TODO: Call API to mark as read
-      // await ApiService.markNotificationAsRead(notificationId);
-
-      final index = _notifications.indexWhere((n) => n.id == notificationId);
-      if (index != -1) {
-        _notifications[index] = _notifications[index].copyWith(isRead: true);
-        notifyListeners();
+      List notificationsList = [];
+      if (data is Map) {
+        notificationsList = data['notifications'] ?? [];
+        debugPrint('[NotificationsProvider] parsed as Map → ${notificationsList.length} items');
+      } else if (data is List) {
+        notificationsList = data;
+        debugPrint('[NotificationsProvider] parsed as List → ${notificationsList.length} items');
+      } else {
+        debugPrint('[NotificationsProvider] unexpected data type: ${data.runtimeType}');
       }
-    } catch (e) {
-      _error = UserErrorMessages.sanitize(e.toString());
-      notifyListeners();
+
+      _notifications = notificationsList.map((json) {
+        final id = json['id'].toString();
+
+        // ✅ لو الإشعار ده موجود بالفعل (مثلاً وصل الأول عن طريق FCM بكل بياناته
+        // الكاملة)، نحتفظ بنسخته القديمة كـ fallback عشان الـ API العام
+        // ممكن يرجع بعض الحقول فاضية (audioUrl / locationName / lat-lng)
+        final existingIndex = _notifications.indexWhere((n) => n.id == id);
+        final existing = existingIndex != -1 ? _notifications[existingIndex] : null;
+
+        // ✅ تصليح الوقت: الـ createdAt جاي من السيرفر UTC لكن من غير
+        // علامة Z، فـ Dart كان بيفتكره local time بالغلط ويحسب الوقت غلط.
+        final rawCreatedAt = json['createdAt']?.toString();
+        final normalizedCreatedAt = (rawCreatedAt != null && !rawCreatedAt.endsWith('Z'))
+            ? '${rawCreatedAt}Z'
+            : rawCreatedAt;
+        final createdAt = normalizedCreatedAt != null
+            ? DateTime.parse(normalizedCreatedAt).toLocal()
+            : DateTime.now();
+
+        final apiLatitude = (json['latitude'] as num?)?.toDouble();
+        final apiLongitude = (json['longitude'] as num?)?.toDouble();
+        final resolvedLatitude = apiLatitude ?? existing?.latitude;
+        final resolvedLongitude = apiLongitude ?? existing?.longitude;
+
+        // ✅ تصليح الموقع: لو مفيش locationName قدرنا نستخرجه من الـ body،
+        // نرجع نستخدم الإحداثيات كـ fallback بدل "غير محدد"
+        final extractedLocation = _extractLocationFromBody(json['body']?.toString());
+        final resolvedLocationName = extractedLocation ??
+            existing?.locationName ??
+            (resolvedLatitude != null && resolvedLongitude != null
+                ? '${resolvedLatitude.toStringAsFixed(5)}, ${resolvedLongitude.toStringAsFixed(5)}'
+                : null);
+
+        // ✅ دمج audioUrl / audioFileName: لو الـ API رجعهم فاضيين (زي ما
+        // بيحصل حالياً في /api/Notification العام)، نحتفظ بالقيمة القديمة
+        // اللي كانت جايه من الـ FCM مباشرة (لو موجودة) بدل ما تتمسح
+        final apiAudioUrl = json['audioUrl']?.toString();
+        final apiAudioFileName = json['audioFileName']?.toString();
+        final resolvedAudioUrl =
+            (apiAudioUrl != null && apiAudioUrl.trim().isNotEmpty)
+                ? apiAudioUrl
+                : existing?.audioUrl;
+        final resolvedAudioFileName =
+            (apiAudioFileName != null && apiAudioFileName.trim().isNotEmpty)
+                ? apiAudioFileName
+                : existing?.audioFileName;
+
+        return NotificationModel(
+          id: id,
+          text: json['body'] ?? json['title'] ?? '',
+          time: formatTime(json['createdAt']),
+          icon: getIcon(json['type']),
+          iconColor: getColor(json['type']),
+          type: mapType(json['type']),
+          createdAt: createdAt,
+          isRead: json['isRead'] ?? false,
+          // Preserve API fields for ReportsScreen
+          latitude: resolvedLatitude,
+          longitude: resolvedLongitude,
+          childId: json['childId']?.toString(),
+          locationName: resolvedLocationName,
+          audioUrl: resolvedAudioUrl,
+          audioFileName: resolvedAudioFileName,
+        );
+      }).toList();
+
+      debugPrint('[NotificationsProvider] fetch done → ${_notifications.length} notifications loaded');
+    } catch (e, stack) {
+      _error = e.toString();
+      debugPrint('[NotificationsProvider] fetch ERROR: $e\n$stack');
     }
-  }
 
-  // Mark all notifications as read
-  Future<void> markAllAsRead() async {
-    try {
-      // TODO: Call API to mark all as read
-      // await ApiService.markAllNotificationsAsRead();
-
-      _notifications =
-          _notifications.map((n) => n.copyWith(isRead: true)).toList();
-      notifyListeners();
-    } catch (e) {
-      _error = UserErrorMessages.sanitize(e.toString());
-      notifyListeners();
-    }
-  }
-
-  // Add new notification (for real-time updates)
-  void addNotification(NotificationModel notification) {
-    _notifications.insert(0, notification);
+    _isLoading = false;
     notifyListeners();
   }
 
-  // Clear all notifications
-  void clearNotifications() {
-    _dummyDataChildName = null;
+  /// Extracts location from body strings like:
+  /// "Your child pressed the SOS button at جمصة, الدقهلية"
+  /// "Emergency audio received from المنصورة, الدقهلية"
+  static String? _extractLocationFromBody(String? body) {
+    if (body == null) return null;
+    final atMatch = RegExp(r' at (.+)$').firstMatch(body);
+    if (atMatch != null) return atMatch.group(1);
+    final fromMatch = RegExp(r' from (.+)$').firstMatch(body);
+    if (fromMatch != null) return fromMatch.group(1);
+    return null;
+  }
+
+  /// 🔥 FIREBASE / REALTIME ADD
+  void addNotification(NotificationModel notification) {
+    final exists = _notifications.any((n) => n.id == notification.id);
+    if (!exists) {
+      _notifications.insert(0, notification);
+      notifyListeners();
+    }
+  }
+
+  Future<void> markAsRead(String id) async {
+    final index = _notifications.indexWhere((n) => n.id == id);
+    if (index != -1) {
+      _notifications[index] = _notifications[index].copyWith(isRead: true);
+      notifyListeners();
+    }
+  }
+
+  Future<void> markAllAsRead() async {
+    _notifications = _notifications.map((n) => n.copyWith(isRead: true)).toList();
+    notifyListeners();
+  }
+
+  void clear() {
     _notifications.clear();
     notifyListeners();
   }
 
-  // Delete notification
-  Future<void> deleteNotification(String notificationId) async {
+  /// ================= HELPERS (static + public so PushNotificationService can reuse them) =================
+
+  static NotificationType mapType(String? type) {
+    switch (type?.toUpperCase()) {
+      case 'SOS':
+      case 'EMERGENCY_AUDIO':
+        return NotificationType.emergency;
+      case 'WEEKLY':
+        return NotificationType.weekly;
+      default:
+        return NotificationType.daily;
+    }
+  }
+
+  static String getIcon(String? type) {
+    switch (type?.toUpperCase()) {
+      case 'SOS':
+        return 'warning';
+      case 'EMERGENCY_AUDIO':
+        return 'mic';
+      default:
+        return 'info';
+    }
+  }
+
+  static String getColor(String? type) {
+    switch (type?.toUpperCase()) {
+      case 'SOS':
+        return 'red';
+      case 'EMERGENCY_AUDIO':
+        return 'orange';
+      default:
+        return 'green';
+    }
+  }
+
+  static String formatTime(String? dateString) {
+    if (dateString == null) return '';
     try {
-      // TODO: Call API to delete notification
-      // await ApiService.deleteNotification(notificationId);
-
-      _notifications.removeWhere((n) => n.id == notificationId);
-      notifyListeners();
-    } catch (e) {
-      _error = UserErrorMessages.sanitize(e.toString());
-      notifyListeners();
+      final normalized = dateString.endsWith('Z') ? dateString : '${dateString}Z';
+      final date = DateTime.parse(normalized).toLocal();
+      return "${date.hour}:${date.minute.toString().padLeft(2, '0')}";
+    } catch (_) {
+      return '';
     }
-  }
-
-  // Refresh notifications
-  Future<void> refreshNotifications() async {
-    await fetchNotifications();
-  }
-
-  String _normalizeChildName(String? childName) {
-    final normalizedName = childName?.trim();
-    if (normalizedName == null || normalizedName.isEmpty) {
-      return 'طفلك';
-    }
-
-    return normalizedName;
   }
 }

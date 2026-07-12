@@ -77,7 +77,6 @@ class _NotificationsScreenState extends State<NotificationsScreen>
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final notificationsProvider = context.read<NotificationsProvider>();
-      notificationsProvider.ensureDummyDataForChild(_selectedChildName);
     });
   }
 
@@ -165,8 +164,6 @@ class _NotificationsScreenState extends State<NotificationsScreen>
               final parentGender = authProvider.user?.parentGender;
               final emergencyNotifications =
                   notificationsProvider.emergencyNotifications;
-              final dailyNotifications =
-                  notificationsProvider.dailyNotifications;
 
               return Column(
                 children: [
@@ -205,11 +202,7 @@ class _NotificationsScreenState extends State<NotificationsScreen>
                                     notifications: emergencyNotifications,
                                   ),
                                   SizedBox(height: scaled(22)),
-                                  _buildAlertsCard(
-                                    title: 'التنبيهات اليوميه',
-                                    notifications: dailyNotifications,
-                                    leadingIcon: Icons.calendar_month_outlined,
-                                  ),
+                                 
                                 ],
                               ),
                             ),

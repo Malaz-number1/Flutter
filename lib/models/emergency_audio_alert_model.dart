@@ -26,10 +26,6 @@ class EmergencyAudioAlert {
   final String audioFileName;
 
   String get resolvedAudioUrl {
-    if (audioUrl.startsWith('/')) {
-      return '$_baseUrl$audioUrl';
-    }
-
     return audioUrl;
   }
 

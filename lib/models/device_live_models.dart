@@ -14,6 +14,8 @@ class DeviceReading {
     this.accelZ,
     this.fallDetected = false,
     this.batteryLevel,
+    this.batteryStatus,
+    this.activityStatus,
     this.isSOSPressed = false,
     this.isInsideSafeZone,
     this.safeZoneName,
@@ -32,6 +34,8 @@ class DeviceReading {
   final double? accelZ;
   final bool fallDetected;
   final int? batteryLevel;
+  final String? batteryStatus;
+  final String? activityStatus;
   final bool isSOSPressed;
   final bool? isInsideSafeZone;
   final String? safeZoneName;
@@ -60,6 +64,14 @@ class DeviceReading {
       fallDetected:
           _readBool(json, const ['fallDetected', 'FallDetected']) ?? false,
       batteryLevel: _readInt(json, const ['batteryLevel', 'BatteryLevel']),
+      batteryStatus: _readString(
+        json,
+        const ['batteryStatus', 'BatteryStatus'],
+      ),
+      activityStatus: _readString(
+        json,
+        const ['activityStatus', 'ActivityStatus'],
+      ),
       isSOSPressed:
           _readBool(json, const ['isSOSPressed', 'IsSOSPressed']) ?? false,
       isInsideSafeZone: _readSafeZoneStatus(json),
@@ -169,6 +181,10 @@ bool _hasSupportedReadingPayload(Map<String, dynamic> json) {
     'FallDetected',
     'batteryLevel',
     'BatteryLevel',
+    'batteryStatus',
+    'BatteryStatus',
+    'activityStatus',
+    'ActivityStatus',
     'isSOSPressed',
     'IsSOSPressed',
     'isInsideSafeZone',

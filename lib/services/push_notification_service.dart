@@ -10,6 +10,7 @@ import 'package:provider/provider.dart';
 import '../helpers/shared_prefs.dart';
 import '../models/child_mode.dart';
 import '../providers/child_provider.dart';
+import '../providers/notification_provider.dart';
 import '../screens/reports_screen.dart';
 import '../utils/platform_utils.dart';
 import 'api_service.dart';
@@ -74,13 +75,50 @@ class PushNotificationService {
       );
       debugPrint('[FCM_RECEIVE_DEBUG] onMessage data: ${message.data}');
       debugPrint('[FCM_RECEIVE_DEBUG] onMessage data.type: $dataType');
+
       await _showLocalNotification(message);
+
+      final context = ApiService.navigatorKey.currentContext;
+
+      if (context != null && context.mounted) {
+        // FIX 1: use correct type from message data instead of hardcoding daily
+        final rawType = message.data['type'] as String?;
+
+        final rawAudioUrl =
+    message.data['audioUrl']?.toString().trim() ??
+    message.data['AudioUrl']?.toString().trim() ??
+    '';
+
+debugPrint('[FCM_AUDIO_DEBUG] audioUrl = $rawAudioUrl');
+
+final notification = NotificationModel(
+  id: message.messageId ?? DateTime.now().millisecondsSinceEpoch.toString(),
+  text: message.notification?.body ?? message.data['body'] ?? '',
+  time: NotificationsProvider.formatTime(DateTime.now().toIso8601String()),
+  icon: NotificationsProvider.getIcon(rawType),
+  iconColor: NotificationsProvider.getColor(rawType),
+  type: NotificationsProvider.mapType(rawType),
+  createdAt: DateTime.now(),
+
+  audioUrl: rawAudioUrl,
+  audioFileName: message.data['audioFileName']?.toString() ?? '',
+);
+        final provider = context.read<NotificationsProvider>();
+        provider.addNotification(notification); // addNotification already checks for duplicates
+        provider.fetchNotifications();        
+      }
     });
 
     debugPrint(
       '[FCM_RECEIVE_DEBUG] FirebaseMessaging.onMessageOpenedApp registered',
     );
     FirebaseMessaging.onMessageOpenedApp.listen((message) {
+       debugPrint('====================');
+  debugPrint('RAW FCM DATA');
+  debugPrint(message.data.toString());
+  debugPrint('====================');
+
+  _handleNotificationTap(message.data);
       debugPrint(
         '[FCM_RECEIVE_DEBUG] onMessageOpenedApp fired with data: ${message.data}',
       );
@@ -100,6 +138,7 @@ class PushNotificationService {
   }
 
   static void handlePendingNavigation() {
+
     final data = _pendingNavigationData;
     if (data == null) {
       return;
@@ -170,9 +209,7 @@ class PushNotificationService {
     }
 
     try {
-      debugPrint(
-        '[FCM_DEBUG] Calling POST /api/Notification/device-token',
-      );
+      debugPrint('[FCM_DEBUG] Calling POST /api/Notification/device-token');
       await _apiService.post(
         '/api/Notification/device-token',
         body: {
@@ -289,6 +326,7 @@ class PushNotificationService {
   }
 
   static void _handleNotificationTap(Map<String, dynamic> data) {
+    debugPrint('Notification tap data: $data');
     final type = _readString(data, 'type').toUpperCase();
     if (type != 'SOS' && type != 'EMERGENCY_AUDIO') {
       return;
@@ -297,21 +335,29 @@ class PushNotificationService {
     _openReports(data);
   }
 
-  static void _openReports(Map<String, dynamic> data) {
-    final navigatorState = ApiService.navigatorKey.currentState;
-    final navigatorContext = ApiService.navigatorKey.currentContext;
-    if (navigatorState == null || navigatorContext == null) {
-      _pendingNavigationData = data;
-      return;
-    }
-
-    final child = _resolveChild(navigatorContext, data);
-    navigatorState.push(
-      MaterialPageRoute(
-        builder: (_) => ReportsScreen(child: child),
-      ),
-    );
+ static void _openReports(Map<String, dynamic> data) {
+  final navigatorState = ApiService.navigatorKey.currentState;
+  final navigatorContext = ApiService.navigatorKey.currentContext;
+  if (navigatorState == null || navigatorContext == null) {
+    _pendingNavigationData = data;
+    return;
   }
+
+  final child = _resolveChild(navigatorContext, data);
+
+  // ✅ الإضافة: refresh الـ notifications قبل ما تفتح الـ screen
+  try {
+    navigatorContext.read<NotificationsProvider>().fetchNotifications(
+      childName: child.name,
+    );
+  } catch (_) {}
+
+  navigatorState.push(
+    MaterialPageRoute(
+      builder: (_) => ReportsScreen(child: child),
+    ),
+  );
+}
 
   static ChildModel _resolveChild(
     BuildContext context,

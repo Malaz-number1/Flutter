@@ -804,7 +804,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
               const OfflineBanner(),
               SizedBox(height: scaled(12)),
             ],
-            _buildChildrenCards(children),
+           _buildSelectedChildCard(selectedChild),
           ],
           SizedBox(height: scaled(10)),
           GestureDetector(

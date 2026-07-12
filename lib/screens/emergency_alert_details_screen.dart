@@ -1,8 +1,10 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:geocoding/geocoding.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:just_audio/just_audio.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../models/emergency_audio_alert_model.dart';
 
@@ -37,6 +39,10 @@ class _EmergencyAlertDetailsScreenState
   bool _isAudioPlaying = false;
   bool _isAudioCommandInProgress = false;
   bool _isAudioCompleted = false;
+
+  // ✅ إضافة: حالة الـ Reverse Geocoding
+  String? _resolvedLocationName;
+  bool _isResolvingLocation = false;
 
   EmergencyAudioAlert get alert => widget.alert;
 
@@ -75,12 +81,82 @@ class _EmergencyAlertDetailsScreenState
         _audioDuration = duration;
       });
     });
+    // ← مهم: بيطبع أي error من الـ player في الـ logs
+    _audioPlayer.playbackEventStream.listen(
+      (_) {},
+      onError: (Object e, StackTrace st) {
+        debugPrint('Playback event error: $e');
+        debugPrint('Stack trace: $st');
+      },
+    );
+
+    // ✅ إضافة: نحاول نحول الإحداثيات لاسم مكان حقيقي لو مفيش اسم جاهز
+    _resolveLocationName();
   }
 
   @override
   void dispose() {
     _audioPlayer.dispose();
     super.dispose();
+  }
+
+  // ─── ✅ إضافة: Reverse Geocoding ─────────────────────────────────────
+
+  /// بيتحقق هل النص شكله إحداثيات (زي "31.023651, 30.37594") بدل اسم مكان حقيقي
+  bool _looksLikeCoordinates(String value) {
+    return RegExp(r'^-?\d+(\.\d+)?,\s*-?\d+(\.\d+)?$').hasMatch(value.trim());
+  }
+
+  Future<void> _resolveLocationName() async {
+    final rawLocation = alert.locationName.trim();
+    final hasRealName =
+        rawLocation.isNotEmpty && !_looksLikeCoordinates(rawLocation);
+
+    // لو عندنا اسم حقيقي جاهز من السيرفر، متعملش استدعاء إضافي أصلاً
+    if (hasRealName) {
+      return;
+    }
+
+    final lat = alert.latitude;
+    final lng = alert.longitude;
+    if (lat == null || lng == null) {
+      return;
+    }
+
+    if (!mounted) return;
+    setState(() {
+      _isResolvingLocation = true;
+    });
+
+    try {
+      final placemarks = await placemarkFromCoordinates(lat, lng);
+      if (placemarks.isNotEmpty) {
+        final p = placemarks.first;
+        final parts = <String>{
+          if (p.locality != null && p.locality!.trim().isNotEmpty)
+            p.locality!.trim(),
+          if (p.administrativeArea != null &&
+              p.administrativeArea!.trim().isNotEmpty)
+            p.administrativeArea!.trim(),
+        }.toList();
+
+        if (parts.isNotEmpty && mounted) {
+          setState(() {
+            _resolvedLocationName = parts.join('، ');
+          });
+        }
+      }
+    } catch (e, st) {
+      debugPrint('Reverse geocoding failed: $e');
+      debugPrint('Stack trace: $st');
+      // فشل الاتصال أو مفيش نتيجة → هنسيب الأرقام تظهر كـ fallback أخير
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isResolvingLocation = false;
+        });
+      }
+    }
   }
 
   @override
@@ -145,7 +221,7 @@ class _EmergencyAlertDetailsScreenState
                           child: _buildInfoTile(
                             icon: Icons.child_care_rounded,
                             title: _displayChildName,
-                            subtitle: 'الطفلة',
+                            subtitle: 'الطفل',
                           ),
                         ),
                       ],
@@ -175,13 +251,31 @@ class _EmergencyAlertDetailsScreenState
     return alert.childName.trim().isEmpty ? 'الطفل' : alert.childName.trim();
   }
 
+  // ✅ تعديل: بقينا نستخدم الاسم اللي اتحول من الإحداثيات (لو موجود)
+  // قبل ما نرجع للأرقام الخام أو "غير محدد"
   String get _shortLocationName {
-    final locationName = alert.locationName.trim();
-    if (locationName.isEmpty) {
-      return 'غير محدد';
+    if (_resolvedLocationName != null &&
+        _resolvedLocationName!.trim().isNotEmpty) {
+      return _resolvedLocationName!;
     }
 
-    return locationName;
+    final locationName = alert.locationName.trim();
+    final hasRealName =
+        locationName.isNotEmpty && !_looksLikeCoordinates(locationName);
+    if (hasRealName) {
+      return locationName;
+    }
+
+    if (_isResolvingLocation) {
+      return 'جاري تحديد الموقع...';
+    }
+
+    if (locationName.isNotEmpty) {
+      // لسه أرقام (فشل الـ geocoding أو مفيش اتصال) → نعرضها كـ fallback أخير
+      return locationName;
+    }
+
+    return 'غير محدد';
   }
 
   Widget _buildTopBar(BuildContext context) {
@@ -594,7 +688,13 @@ class _EmergencyAlertDetailsScreenState
       return;
     }
 
-    final audioUrl = alert.resolvedAudioUrl.trim();
+const baseUrl = "https://malaz.runasp.net";
+
+final audioUrl = alert.audioUrl.startsWith("http")
+    ? alert.audioUrl.trim()
+    : "$baseUrl${alert.audioUrl.trim()}";
+        debugPrint('Audio URL: $audioUrl'); // ← للتأكد من الـ URL الكامل
+
     if (audioUrl.isEmpty) {
       _showSnackBar('لا يوجد تسجيل صوتي متاح');
       return;
@@ -607,8 +707,10 @@ class _EmergencyAlertDetailsScreenState
 
       try {
         await _audioPlayer.pause();
-      } catch (_) {
-        _showSnackBar('تعذر تشغيل التسجيل الصوتي');
+      } catch (e, st) {
+        debugPrint('Pause error: $e');
+        debugPrint('Stack trace: $st');
+        _showSnackBar('تعذر إيقاف التسجيل الصوتي');
       } finally {
         if (mounted) {
           setState(() {
@@ -625,9 +727,11 @@ class _EmergencyAlertDetailsScreenState
 
     try {
       if (_loadedAudioUrl != audioUrl) {
+        debugPrint('Loading audio from: $audioUrl');
         await _audioPlayer.setUrl(audioUrl);
         _loadedAudioUrl = audioUrl;
         _isAudioCompleted = false;
+        debugPrint('Audio loaded successfully. Duration: $_audioDuration');
       }
 
       if (_isAudioCompleted ||
@@ -637,13 +741,17 @@ class _EmergencyAlertDetailsScreenState
       }
 
       unawaited(
-        _audioPlayer.play().catchError((_) {
+        _audioPlayer.play().catchError((Object e, StackTrace st) {
+          debugPrint('Play error: $e');
+          debugPrint('Stack trace: $st');
           if (mounted) {
             _showSnackBar('تعذر تشغيل التسجيل الصوتي');
           }
         }),
       );
-    } catch (_) {
+    } catch (e, st) {
+      debugPrint('SetUrl / play error: $e'); // ← هنا بيظهر الـ error الحقيقي
+      debugPrint('Stack trace: $st');
       _showSnackBar('تعذر تشغيل التسجيل الصوتي');
     } finally {
       if (mounted) {
@@ -773,6 +881,36 @@ class _EmergencyAlertDetailsScreenState
     );
   }
 
+  // ✅ إضافة: فتح الموقع فعليًا في تطبيق الخرائط باستخدام الإحداثيات
+  Future<void> _openLocationInMaps() async {
+    final lat = alert.latitude;
+    final lng = alert.longitude;
+
+    if (lat == null || lng == null) {
+      _showSnackBar('الموقع غير متاح حالياً');
+      return;
+    }
+
+    // رابط عام بيشتغل مع Google Maps وأي تطبيق خرائط تاني مثبت على الجهاز
+    final uri = Uri.parse(
+      'https://www.google.com/maps/search/?api=1&query=$lat,$lng',
+    );
+
+    try {
+      final launched = await launchUrl(
+        uri,
+        mode: LaunchMode.externalApplication,
+      );
+      if (!launched) {
+        _showSnackBar('تعذر فتح تطبيق الخرائط');
+      }
+    } catch (e, st) {
+      debugPrint('Open maps error: $e');
+      debugPrint('Stack trace: $st');
+      _showSnackBar('تعذر فتح تطبيق الخرائط');
+    }
+  }
+
   Widget _buildOpenLocationButton(BuildContext context) {
     final scale = _screenScale(context);
     double scaled(double value) => value * scale;
@@ -781,12 +919,7 @@ class _EmergencyAlertDetailsScreenState
       width: scaled(154),
       height: scaled(46),
       child: ElevatedButton(
-        onPressed: () {
-          ScaffoldMessenger.of(context).hideCurrentSnackBar();
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('فتح الموقع غير متاح حالياً')),
-          );
-        },
+        onPressed: _openLocationInMaps,
         style: ElevatedButton.styleFrom(
           elevation: 0,
           backgroundColor: const Color(0xFF8576C9),

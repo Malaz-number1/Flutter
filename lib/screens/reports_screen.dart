@@ -6,6 +6,8 @@ import '../models/child_mode.dart';
 import '../models/emergency_audio_alert_model.dart';
 import '../providers/auth_provider.dart';
 import '../providers/device_live_provider.dart';
+import '../providers/child_provider.dart';
+import '../providers/notification_provider.dart';
 import '../widgets/main_bottom_nav.dart';
 import 'chatbot_screen.dart';
 import 'emergency_alert_details_screen.dart';
@@ -40,6 +42,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
 
   _ReportFilter _selectedFilter = _ReportFilter.emergency;
   String? _selectedAlertId;
+  bool _hasFetchedOnce = false;
 
   double _screenScale(BuildContext context) {
     final screenSize = MediaQuery.sizeOf(context);
@@ -49,14 +52,494 @@ class _ReportsScreenState extends State<ReportsScreen> {
   }
 
   String get _childName {
-    final name = widget.child.name.trim();
+    final name = _selectedChild.name.trim();
     return name.isEmpty ? 'سلمى' : name;
   }
 
   String get _deviceId {
-    final deviceId = widget.child.deviceId.trim();
-    return deviceId.isEmpty ? 'what89' : deviceId;
+    final deviceId = _selectedChild.deviceId.trim();
+    return deviceId;
   }
+
+  late ChildModel _selectedChild;
+
+  @override
+  void initState() {
+    super.initState();
+    _selectedChild = widget.child; // ✅ ابدأ بالطفل اللي اتبعت
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
+      await context.read<NotificationsProvider>().fetchNotifications(
+        childName: _selectedChild.name,
+      );
+      if (mounted) setState(() => _hasFetchedOnce = true);
+    });
+  }
+
+  // ─── Convert NotificationModel → _ReportAlert ───────────────────────────
+
+  /// Maps a NotificationModel (from provider/FCM) to a _ReportAlert for display.
+  _ReportAlert _notificationToReportAlert(NotificationModel n) {
+    final isEmergency = n.type == NotificationType.emergency;
+    final isSos = n.icon == 'warning';           // SOS type
+    final isEmergencyAudio = n.icon == 'mic';    // EMERGENCY_AUDIO type
+
+    // Use real location data from API when available
+    final locationName =
+        n.locationName?.trim().isNotEmpty == true ? n.locationName! : '';
+    final lat = n.latitude ?? 0.0;
+    final lng = n.longitude ?? 0.0;
+
+    // Human-readable description per notification type
+    final description = isSos
+        ? 'تم استلام نداء الطوارئ ورسالة صوتية من الجهاز - يرجى الرد فوراً'
+        : isEmergencyAudio
+            ? 'تم استلام تسجيل صوتي طارئ من الجهاز - يرجى الاستماع فوراً'
+            : isEmergency
+                ? 'تم استلام تنبيه طوارئ - يرجى المتابعة'
+                : 'تنبيه يومي من النظام';
+
+    // Build EmergencyAudioAlert so emergency cards are tappable
+    EmergencyAudioAlert? emergencyAudio;
+    if (isEmergency) {
+      emergencyAudio = EmergencyAudioAlert(
+        childName: _childName,
+        deviceId: _deviceId,
+        timestamp: n.createdAt,
+        latitude: lat,
+        longitude: lng,
+        locationName: locationName,
+        isSOSPressed: isSos,
+        audioUrl: isEmergencyAudio ? (n.audioUrl ?? '') : '',
+        audioFileName: n.audioFileName ?? '',
+      );
+    }
+
+    return _ReportAlert(
+      id: n.id,
+      title: n.text,
+      description: description,
+      time: n.createdAt,
+      locationName: locationName,
+      kind: isEmergency ? _ReportAlertKind.emergency : _ReportAlertKind.daily,
+      isSos: isSos,
+      emergencyAudioAlert: emergencyAudio,
+      // ✅ التعديل: بقينا نحلل النص نفسه (n.text) بدل ما نعتمد على
+      // n.iconColor القادم من السيرفر (اللي بيرجع غالباً قيمة غير متوقعة)
+      statusLabel: isEmergency ? null : _statusLabelFromText(n.text),
+      statusTone: isEmergency ? null : _statusToneFromText(n.text),
+    );
+  }
+
+  // ─── ✅ تعديل: تحديد الحالة (آمن / تحذير / خطر) من نص الإشعار ──────────
+  //
+  // بدل الاعتماد على n.iconColor (اللي بيوصل من السيرفر بقيمة غير دقيقة
+  // لبعض أنواع الإشعارات)، بنحلل نص الإشعار نفسه (n.text) ونبحث عن كلمات
+  // مفتاحية بتدل على درجة الخطورة. لو حابة تضيفي كلمات تانية مستقبلاً
+  // (لو السيرفر بدأ يبعت نصوص جديدة)، زوّدي عليها هنا فقط.
+
+  static const List<String> _dangerKeywords = [
+    'خطيرة',
+    'خطر',
+    'مرتفع',
+    'طوارئ',
+  ];
+
+  static const List<String> _warningKeywords = [
+    'اقترب',
+    'تحذير',
+    'حدود',
+    'غادر',
+    'خرج',
+  ];
+
+  String _statusLabelFromText(String text) {
+    final t = text.trim();
+
+    if (_dangerKeywords.any((k) => t.contains(k))) {
+      return 'خطر';
+    }
+    if (_warningKeywords.any((k) => t.contains(k))) {
+      return 'تحذير';
+    }
+    return 'آمن';
+  }
+
+  _DailyStatusTone _statusToneFromText(String text) {
+    final label = _statusLabelFromText(text);
+    switch (label) {
+      case 'خطر':
+      case 'تحذير':
+        return _DailyStatusTone.warning;
+      default:
+        return _DailyStatusTone.safe;
+    }
+  }
+
+  // ─── Alerts list (provider-first, fallback to sample data) ───────────────
+  List<_ReportAlert> _buildAlertsList(NotificationsProvider notifProvider) {
+    if (notifProvider.isLoading) return const [];
+
+    final providerAlerts = notifProvider.notifications
+        .where((n) {
+          if (n.childId == null) return false;
+          return n.childId == _selectedChild.id; // ✅ بدل widget.child.id
+        })
+        .map(_notificationToReportAlert)
+        .toList();
+
+    // ✅ إضافة: ترتيب الإشعارات من الأحدث للأقدم (آخر إشعار وصل يظهر فوق)
+    providerAlerts.sort((a, b) => b.time.compareTo(a.time));
+
+    debugPrint('[ReportsScreen] providerAlerts built: ${providerAlerts.length}');
+
+    if (providerAlerts.isNotEmpty) return providerAlerts;
+    if (notifProvider.error == null && !_hasFetchedOnce) return const [];
+
+    // ✅ إضافة: نرتب بيانات العينة (fallback) بنفس المنطق لو استخدمناها
+    final sampleAlerts = List<_ReportAlert>.from(_sampleAlerts)
+      ..sort((a, b) => b.time.compareTo(a.time));
+    return sampleAlerts;
+  }
+
+  List<_ReportAlert> _visibleAlerts(List<_ReportAlert> allAlerts) {
+    switch (_selectedFilter) {
+      case _ReportFilter.all:
+        return allAlerts;
+      case _ReportFilter.emergency:
+        return allAlerts
+            .where((a) => a.kind == _ReportAlertKind.emergency)
+            .toList(growable: false);
+      case _ReportFilter.daily:
+        return allAlerts
+            .where((a) => a.kind == _ReportAlertKind.daily)
+            .toList(growable: false);
+      case _ReportFilter.today:
+        final today = DateTime.now();
+        return allAlerts
+            .where(
+              (a) =>
+                  a.time.year == today.year &&
+                  a.time.month == today.month &&
+                  a.time.day == today.day,
+            )
+            .toList(growable: false);
+    }
+  }
+
+  // ─── Stats derived from the selected child's alerts ──────────────────────
+  //
+  // ✅ تعديل: بقينا نحسب الحالة (آمن / خطر) من allAlerts (المفلترة بالطفل
+  // المختار _selectedChild) بدل notifProvider.hasEmergencyNotifications
+  // اللي كانت بترجع true لو فيه أي تنبيه طوارئ في الـ provider كله، حتى
+  // لو خاص بطفل تاني غير المعروض حالياً.
+
+  bool _hasEmergencyAlerts(List<_ReportAlert> allAlerts) {
+    return allAlerts.any((a) => a.kind == _ReportAlertKind.emergency);
+  }
+
+  String _currentStatus(List<_ReportAlert> allAlerts) {
+    return _hasEmergencyAlerts(allAlerts) ? 'خطر' : 'آمن';
+  }
+
+  Color _currentStatusColor(List<_ReportAlert> allAlerts) {
+    return _hasEmergencyAlerts(allAlerts) ? _red : _green;
+  }
+
+  Color _currentStatusBg(List<_ReportAlert> allAlerts) {
+    return _hasEmergencyAlerts(allAlerts) ? _redSoft : _greenSoft;
+  }
+
+  Color _currentStatusBorder(List<_ReportAlert> allAlerts) {
+    return _hasEmergencyAlerts(allAlerts)
+        ? const Color(0xFFFFCED5)
+        : const Color(0xFFC8F4DF);
+  }
+
+  // ─── Section info derived from provider ──────────────────────────────────
+
+  _ReportSectionInfo _buildSectionInfo(
+    NotificationsProvider notifProvider,
+    List<_ReportAlert> allAlerts,
+  ) {
+    final emergencyCount = allAlerts
+        .where((a) => a.kind == _ReportAlertKind.emergency)
+        .length;
+    final dailyCount =
+        allAlerts.where((a) => a.kind == _ReportAlertKind.daily).length;
+
+    switch (_selectedFilter) {
+      case _ReportFilter.emergency:
+        return _ReportSectionInfo(
+          title: 'تنبيهات الطوارئ',
+          badgeText: '$emergencyCount جديد',
+          accentColor: _red,
+          badgeBackgroundColor: _redSoft,
+          badgeTextColor: _red,
+        );
+      case _ReportFilter.daily:
+        return _ReportSectionInfo(
+          title: 'التنبيهات اليومية',
+          badgeText: '$dailyCount تنبيهات',
+          accentColor: const Color(0xFFFFC247),
+          badgeBackgroundColor: const Color(0xFFFFF6D9),
+          badgeTextColor: _orange,
+        );
+      case _ReportFilter.all:
+        return _ReportSectionInfo(
+          title: 'كل التنبيهات',
+          badgeText: '${allAlerts.length} تنبيهات',
+          accentColor: _purple,
+          badgeBackgroundColor: const Color(0xFFEAFBFF),
+          badgeTextColor: const Color(0xFF4861CF),
+        );
+      case _ReportFilter.today:
+        return const _ReportSectionInfo(
+          title: 'تنبيهات اليوم',
+          badgeText: 'اليوم',
+          accentColor: _purple,
+          badgeBackgroundColor: Color(0xFFEAFBFF),
+          badgeTextColor: Color(0xFF4861CF),
+        );
+    }
+  }
+
+  // ─── Navigation ──────────────────────────────────────────────────────────
+
+  void _goHome() {
+    Navigator.pushAndRemoveUntil(
+      context,
+      MaterialPageRoute(builder: (context) => const HomeScreen()),
+      (route) => false,
+    );
+  }
+
+  void _openSettings() {
+    Navigator.pushReplacement(
+      context,
+      MaterialPageRoute(builder: (context) => const SettingScreen()),
+    );
+  }
+
+  void _onBottomNavTap(int index) {
+    if (index == MainBottomNav.reportsIndex) return;
+
+    switch (index) {
+      case MainBottomNav.homeIndex:
+        _goHome();
+        return;
+      case MainBottomNav.mapIndex:
+        Navigator.pushReplacement(
+          context,
+          MaterialPageRoute(
+            builder: (context) => SafeZonesScreen(child: widget.child),
+          ),
+        );
+        return;
+      case MainBottomNav.chatIndex:
+        Navigator.pushReplacement(
+          context,
+          MaterialPageRoute(
+            builder: (context) => ChatbotScreen(child: widget.child),
+          ),
+        );
+        return;
+      case MainBottomNav.settingsIndex:
+        _openSettings();
+        return;
+    }
+  }
+
+  Future<void> _selectAndOpenAlert(_ReportAlert alert) async {
+    final emergencyAudioAlert = alert.emergencyAudioAlert;
+    if (emergencyAudioAlert == null) return;
+
+    setState(() {
+      _selectedAlertId = alert.id;
+    });
+
+    // Mark as read in provider
+    if (mounted) {
+      context.read<NotificationsProvider>().markAsRead(alert.id);
+    }
+
+    await Future<void>.delayed(const Duration(milliseconds: 120));
+    if (!mounted) return;
+
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (context) =>
+            EmergencyAlertDetailsScreen(alert: emergencyAudioAlert),
+      ),
+    );
+  }
+
+  // ✅ إضافة: تعيين كل إشعارات الطفل المختار كمقروءة
+  Future<void> _markAllAsRead() async {
+    await context.read<NotificationsProvider>().markAllAsRead();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('تم تعيين كل التنبيهات كمقروءة')),
+    );
+  }
+
+  // ─── Build ───────────────────────────────────────────────────────────────
+
+  @override
+  Widget build(BuildContext context) {
+    final scale = _screenScale(context);
+    final userName =
+        context.watch<AuthProvider>().user?.name.trim().isNotEmpty == true
+            ? context.watch<AuthProvider>().user!.name.trim()
+            : 'مروة عبد الرحمن';
+
+    // Watch NotificationsProvider for live updates (FCM + API)
+    final notifProvider = context.watch<NotificationsProvider>();
+
+    final allAlerts = _buildAlertsList(notifProvider);
+    final visibleAlerts = _visibleAlerts(allAlerts);
+    final sectionInfo = _buildSectionInfo(notifProvider, allAlerts);
+
+    // ✅ إضافة: عدد الإشعارات الغير مقروءة الخاصة بالطفل المختار فقط
+    final unreadCountForChild = notifProvider.notifications
+        .where((n) => n.childId == _selectedChild.id && !n.isRead)
+        .length;
+
+    return Scaffold(
+      backgroundColor: _pageBackground,
+      body: Directionality(
+        textDirection: TextDirection.rtl,
+        child: Column(
+          children: [
+            Expanded(
+              child: CustomScrollView(
+                physics: const BouncingScrollPhysics(),
+                slivers: [
+                  SliverToBoxAdapter(
+                    child: _buildHeader(
+                      scale: scale,
+                      userName: userName,
+                      unreadCount: unreadCountForChild,
+                    ),
+                  ),
+                  SliverToBoxAdapter(
+                    child: Padding(
+                      padding: EdgeInsets.fromLTRB(
+                        16 * scale,
+                        14 * scale,
+                        16 * scale,
+                        12 * scale,
+                      ),
+                      child: Column(
+                        children: [
+                          _buildStatsRow(scale, notifProvider, allAlerts),
+                          SizedBox(height: 16 * scale),
+                          _buildFilters(scale),
+                        ],
+                      ),
+                    ),
+                  ),
+                  SliverToBoxAdapter(
+                    child: _buildAlertsSectionHeader(
+                      scale: scale,
+                      sectionInfo: sectionInfo,
+                    ),
+                  ),
+
+                  // Loading state
+                  if (notifProvider.isLoading)
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: EdgeInsets.symmetric(vertical: 48 * scale),
+                        child: const Center(child: CircularProgressIndicator()),
+                      ),
+                    )
+
+                  // Error state
+                  else if (notifProvider.error != null && allAlerts.isEmpty)
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: EdgeInsets.symmetric(vertical: 48 * scale),
+                        child: Center(
+                          child: Text(
+                            'تعذر تحميل التنبيهات',
+                            style: GoogleFonts.cairo(
+                              fontSize: 14 * scale,
+                              color: _muted,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ),
+                    )
+
+                  // Empty state
+                  else if (visibleAlerts.isEmpty)
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: EdgeInsets.symmetric(vertical: 48 * scale),
+                        child: Center(
+                          child: Text(
+                            'لا توجد تنبيهات',
+                            style: GoogleFonts.cairo(
+                              fontSize: 14 * scale,
+                              color: _muted,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ),
+                    )
+
+                  // Alerts list
+                  else
+                    SliverPadding(
+                      padding: EdgeInsets.fromLTRB(
+                        16 * scale,
+                        12 * scale,
+                        16 * scale,
+                        20 * scale,
+                      ),
+                      sliver: SliverList.separated(
+                        itemCount: visibleAlerts.length,
+                        separatorBuilder: (_, __) =>
+                            SizedBox(height: 14 * scale),
+                        itemBuilder: (context, index) {
+                          final alert = visibleAlerts[index];
+                          if (alert.kind == _ReportAlertKind.daily) {
+                            return _buildDailyAlertCard(
+                              alert: alert,
+                              scale: scale,
+                            );
+                          }
+                          return _buildAlertCard(
+                            alert: alert,
+                            scale: scale,
+                            isSelected: _selectedAlertId == alert.id,
+                          );
+                        },
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            SafeArea(
+              top: false,
+              child: MainBottomNav(
+                currentIndex: MainBottomNav.reportsIndex,
+                onTap: _onBottomNavTap,
+                sizeScale: scale,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // ─── Sample data (fallback only) ─────────────────────────────────────────
 
   DateTime get _sampleToday {
     final now = DateTime.now();
@@ -77,8 +560,8 @@ class _ReportsScreenState extends State<ReportsScreen> {
       longitude: 31.3847,
       locationName: locationName,
       isSOSPressed: isSos,
-      audioUrl: '/emergency-audio/$_deviceId/$id.mp3',
-      audioFileName: '$id.mp3',
+      audioUrl: '',
+      audioFileName: '',
     );
   }
 
@@ -95,6 +578,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
     final dailySchoolEndTime =
         DateTime(today.year, today.month, today.day, 11, 45);
     final dailyHomeTime = DateTime(today.year, today.month, today.day, 14, 15);
+
     final sosAlert = _buildEmergencyAudioAlert(
       id: '20260514155821877_24762b38bd9443f68c589848199b00f0',
       time: sosAlertTime,
@@ -195,310 +679,14 @@ class _ReportsScreenState extends State<ReportsScreen> {
     ];
   }
 
-  List<_ReportAlert> _visibleAlerts(
-    List<EmergencyAudioAlert> emergencyAudioAlerts,
-  ) {
-    final alerts = _alertsWithLiveEmergencyAudio(emergencyAudioAlerts);
-    switch (_selectedFilter) {
-      case _ReportFilter.all:
-        return alerts;
-      case _ReportFilter.emergency:
-        return alerts
-            .where((alert) => alert.kind == _ReportAlertKind.emergency)
-            .toList(growable: false);
-      case _ReportFilter.daily:
-        return alerts
-            .where((alert) => alert.kind == _ReportAlertKind.daily)
-            .toList(growable: false);
-      case _ReportFilter.today:
-        final today = _sampleToday;
-        return alerts
-            .where(
-              (alert) =>
-                  alert.time.year == today.year &&
-                  alert.time.month == today.month &&
-                  alert.time.day == today.day,
-            )
-            .toList(growable: false);
-    }
-  }
-
-  List<_ReportAlert> _alertsWithLiveEmergencyAudio(
-    List<EmergencyAudioAlert> emergencyAudioAlerts,
-  ) {
-    if (emergencyAudioAlerts.isEmpty) {
-      return _sampleAlerts;
-    }
-
-    return <_ReportAlert>[
-      ...emergencyAudioAlerts.indexed.map(
-        (entry) => _buildReportAlertFromEmergencyAudio(
-          alert: entry.$2,
-          index: entry.$1,
-        ),
-      ),
-      ..._sampleAlerts,
-    ];
-  }
-
-  _ReportAlert _buildReportAlertFromEmergencyAudio({
-    required EmergencyAudioAlert alert,
-    required int index,
-  }) {
-    final childName =
-        alert.childName.trim().isEmpty ? _childName : alert.childName.trim();
-    final locationName = alert.locationName.trim().isEmpty
-        ? 'الموقع غير محدد'
-        : alert.locationName.trim();
-    final audioKey = alert.audioUrl.trim().isNotEmpty
-        ? alert.audioUrl.trim()
-        : alert.audioFileName.trim();
-    final reportId = audioKey.isNotEmpty
-        ? 'live-emergency-$audioKey'
-        : 'live-emergency-${alert.deviceId}-${alert.timestamp}-$index';
-    final hasAudio = alert.audioUrl.trim().isNotEmpty ||
-        alert.audioFileName.trim().isNotEmpty;
-
-    return _ReportAlert(
-      id: reportId,
-      title: alert.isSOSPressed
-          ? '$childName ضغطت زر الطوارئ'
-          : 'نداء طوارئ من $childName',
-      description: hasAudio
-          ? 'تم استلام نداء الطوارئ ورسالة صوتية من الجهاز - يرجى الرد فوراً'
-          : 'تم استلام نداء طوارئ من الجهاز - يرجى الرد فوراً',
-      time: alert.timestamp?.toLocal() ?? DateTime.now(),
-      locationName: locationName,
-      kind: _ReportAlertKind.emergency,
-      isSos: alert.isSOSPressed,
-      emergencyAudioAlert: alert,
-    );
-  }
-
-  _ReportSectionInfo get _sectionInfo {
-    switch (_selectedFilter) {
-      case _ReportFilter.emergency:
-        return const _ReportSectionInfo(
-          title: 'تنبيهات الطوارئ',
-          badgeText: '2 جديد',
-          accentColor: _red,
-          badgeBackgroundColor: _redSoft,
-          badgeTextColor: _red,
-        );
-      case _ReportFilter.daily:
-        return const _ReportSectionInfo(
-          title: 'التنبيهات اليومية',
-          badgeText: '5 تنبيهات',
-          accentColor: Color(0xFFFFC247),
-          badgeBackgroundColor: Color(0xFFFFF6D9),
-          badgeTextColor: _orange,
-        );
-      case _ReportFilter.all:
-        return const _ReportSectionInfo(
-          title: 'كل التنبيهات',
-          badgeText: '7 تنبيهات',
-          accentColor: _purple,
-          badgeBackgroundColor: Color(0xFFEAFBFF),
-          badgeTextColor: Color(0xFF4861CF),
-        );
-      case _ReportFilter.today:
-        return const _ReportSectionInfo(
-          title: 'تنبيهات اليوم',
-          badgeText: 'اليوم',
-          accentColor: _purple,
-          badgeBackgroundColor: Color(0xFFEAFBFF),
-          badgeTextColor: Color(0xFF4861CF),
-        );
-    }
-  }
-
-  void _goHome() {
-    Navigator.pushAndRemoveUntil(
-      context,
-      MaterialPageRoute(builder: (context) => const HomeScreen()),
-      (route) => false,
-    );
-  }
-
-  void _openSettings() {
-    Navigator.pushReplacement(
-      context,
-      MaterialPageRoute(builder: (context) => const SettingScreen()),
-    );
-  }
-
-  void _onBottomNavTap(int index) {
-    if (index == MainBottomNav.reportsIndex) {
-      return;
-    }
-
-    switch (index) {
-      case MainBottomNav.homeIndex:
-        _goHome();
-        return;
-      case MainBottomNav.mapIndex:
-        Navigator.pushReplacement(
-          context,
-          MaterialPageRoute(
-            builder: (context) => SafeZonesScreen(child: widget.child),
-          ),
-        );
-        return;
-      case MainBottomNav.chatIndex:
-        Navigator.pushReplacement(
-          context,
-          MaterialPageRoute(
-            builder: (context) => ChatbotScreen(child: widget.child),
-          ),
-        );
-        return;
-      case MainBottomNav.settingsIndex:
-        _openSettings();
-        return;
-    }
-  }
-
-  Future<void> _selectAndOpenAlert(_ReportAlert alert) async {
-    final emergencyAudioAlert = alert.emergencyAudioAlert;
-    if (emergencyAudioAlert == null) {
-      return;
-    }
-
-    setState(() {
-      _selectedAlertId = alert.id;
-    });
-
-    await Future<void>.delayed(const Duration(milliseconds: 120));
-    if (!mounted) {
-      return;
-    }
-
-    Navigator.push(
-      context,
-      MaterialPageRoute(
-        builder: (context) => EmergencyAlertDetailsScreen(
-          alert: emergencyAudioAlert,
-        ),
-      ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final scale = _screenScale(context);
-    final userName =
-        context.watch<AuthProvider>().user?.name.trim().isNotEmpty == true
-            ? context.watch<AuthProvider>().user!.name.trim()
-            : 'مروة عبد الرحمن';
-    final deviceLiveProvider = _watchDeviceLiveProviderIfAvailable(context);
-    final emergencyAudioAlerts = _liveEmergencyAudioAlerts(deviceLiveProvider);
-    final alerts = _visibleAlerts(emergencyAudioAlerts);
-    final sectionInfo = _sectionInfo;
-
-    return Scaffold(
-      backgroundColor: _pageBackground,
-      body: Directionality(
-        textDirection: TextDirection.rtl,
-        child: Column(
-          children: [
-            Expanded(
-              child: CustomScrollView(
-                physics: const BouncingScrollPhysics(),
-                slivers: [
-                  SliverToBoxAdapter(
-                    child: _buildHeader(
-                      scale: scale,
-                      userName: userName,
-                    ),
-                  ),
-                  SliverToBoxAdapter(
-                    child: Padding(
-                      padding: EdgeInsets.fromLTRB(
-                        16 * scale,
-                        14 * scale,
-                        16 * scale,
-                        12 * scale,
-                      ),
-                      child: Column(
-                        children: [
-                          _buildStatsRow(scale),
-                          SizedBox(height: 16 * scale),
-                          _buildFilters(scale),
-                        ],
-                      ),
-                    ),
-                  ),
-                  SliverToBoxAdapter(
-                    child: _buildAlertsSectionHeader(
-                      scale: scale,
-                      sectionInfo: sectionInfo,
-                    ),
-                  ),
-                  SliverPadding(
-                    padding: EdgeInsets.fromLTRB(
-                      16 * scale,
-                      12 * scale,
-                      16 * scale,
-                      20 * scale,
-                    ),
-                    sliver: SliverList.separated(
-                      itemCount: alerts.length,
-                      separatorBuilder: (_, __) => SizedBox(height: 14 * scale),
-                      itemBuilder: (context, index) {
-                        final alert = alerts[index];
-                        if (alert.kind == _ReportAlertKind.daily) {
-                          return _buildDailyAlertCard(
-                            alert: alert,
-                            scale: scale,
-                          );
-                        }
-
-                        return _buildAlertCard(
-                          alert: alert,
-                          scale: scale,
-                          isSelected: _selectedAlertId == alert.id,
-                        );
-                      },
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            SafeArea(
-              top: false,
-              child: MainBottomNav(
-                currentIndex: MainBottomNav.reportsIndex,
-                onTap: _onBottomNavTap,
-                sizeScale: scale,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  DeviceLiveProvider? _watchDeviceLiveProviderIfAvailable(
-    BuildContext context,
-  ) {
-    try {
-      return context.watch<DeviceLiveProvider>();
-    } on ProviderNotFoundException {
-      return null;
-    }
-  }
-
-  List<EmergencyAudioAlert> _liveEmergencyAudioAlerts(
-    DeviceLiveProvider? scopedProvider,
-  ) {
-    return scopedProvider?.recentEmergencyAudioAlerts ??
-        const <EmergencyAudioAlert>[];
-  }
-
+  // ─── UI helpers ──────────────────────────────────────────────────────────
   Widget _buildHeader({
     required double scale,
     required String userName,
+    required int unreadCount,
   }) {
+    final children = context.read<ChildProvider>().children;
+
     return Container(
       color: _surface,
       padding: EdgeInsets.fromLTRB(
@@ -514,9 +702,35 @@ class _ReportsScreenState extends State<ReportsScreen> {
             child: Stack(
               alignment: Alignment.center,
               children: [
+                // ✅ Avatar قابل للضغط لاختيار طفل تاني
                 Align(
                   alignment: Alignment.centerRight,
-                  child: _buildAvatar(scale),
+                  child: children.length > 1
+                      ? GestureDetector(
+                          onTap: () => _showChildPicker(children),
+                          child: Stack(
+                            children: [
+                              _buildAvatar(scale),
+                              Positioned(
+                                bottom: 0,
+                                left: 0,
+                                child: Container(
+                                  padding: EdgeInsets.all(2 * scale),
+                                  decoration: const BoxDecoration(
+                                    color: _purple,
+                                    shape: BoxShape.circle,
+                                  ),
+                                  child: Icon(
+                                    Icons.swap_horiz_rounded,
+                                    size: 10 * scale,
+                                    color: Colors.white,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        )
+                      : _buildAvatar(scale),
                 ),
                 Column(
                   mainAxisAlignment: MainAxisAlignment.center,
@@ -533,23 +747,211 @@ class _ReportsScreenState extends State<ReportsScreen> {
                       ),
                     ),
                     SizedBox(height: 7 * scale),
-                    Text(
-                      '$userName - الأربعاء',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: GoogleFonts.cairo(
-                        fontSize: 11 * scale,
-                        height: 1,
-                        fontWeight: FontWeight.w600,
-                        color: _muted,
+                    // ✅ اسم الطفل قابل للضغط
+                    GestureDetector(
+                      onTap: children.length > 1
+                          ? () => _showChildPicker(children)
+                          : null,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            _childName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: GoogleFonts.cairo(
+                              fontSize: 11 * scale,
+                              height: 1,
+                              fontWeight: FontWeight.w700,
+                              color: children.length > 1 ? _purple : _muted,
+                            ),
+                          ),
+                          if (children.length > 1) ...[
+                            SizedBox(width: 4 * scale),
+                            Icon(
+                              Icons.keyboard_arrow_down_rounded,
+                              size: 14 * scale,
+                              color: _purple,
+                            ),
+                          ],
+                        ],
                       ),
                     ),
                   ],
+                ),
+                // ✅ إضافة: زرار "تعيين الكل كمقروء" في الناحية الشمال الفاضية
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: _buildMarkAllReadButton(
+                    scale: scale,
+                    unreadCount: unreadCount,
+                  ),
                 ),
               ],
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  // ✅ إضافة: زرار "تعيين الكل كمقروء" مع عداد صغير بعدد الإشعارات الغير مقروءة
+  Widget _buildMarkAllReadButton({
+    required double scale,
+    required int unreadCount,
+  }) {
+    final hasUnread = unreadCount > 0;
+
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: hasUnread ? _markAllAsRead : null,
+        borderRadius: BorderRadius.circular(999),
+        child: Container(
+          width: 40 * scale,
+          height: 40 * scale,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: hasUnread
+                ? _purple.withValues(alpha: 0.1)
+                : Colors.transparent,
+            shape: BoxShape.circle,
+          ),
+          child: Stack(
+            clipBehavior: Clip.none,
+            children: [
+              Icon(
+                Icons.done_all_rounded,
+                size: 20 * scale,
+                color: hasUnread ? _purple : _muted,
+              ),
+              if (hasUnread)
+                Positioned(
+                  top: -4 * scale,
+                  right: -6 * scale,
+                  child: Container(
+                    constraints: BoxConstraints(minWidth: 16 * scale),
+                    padding: EdgeInsets.symmetric(
+                      horizontal: 4 * scale,
+                      vertical: 1 * scale,
+                    ),
+                    decoration: BoxDecoration(
+                      color: _red,
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(color: Colors.white, width: 1.4 * scale),
+                    ),
+                    child: Text(
+                      unreadCount > 99 ? '99+' : '$unreadCount',
+                      textAlign: TextAlign.center,
+                      style: GoogleFonts.cairo(
+                        fontSize: 8 * scale,
+                        height: 1.2,
+                        fontWeight: FontWeight.w800,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _showChildPicker(List<ChildModel> children) {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(
+          top: Radius.circular(20),
+        ),
+      ),
+      builder: (ctx) => Directionality(
+        textDirection: TextDirection.rtl,
+        child: SizedBox(
+          height: MediaQuery.of(ctx).size.height * 0.7,
+          child: Column(
+            children: [
+              const SizedBox(height: 16),
+
+              Container(
+                width: 40,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: const Color(0xFFE0DEED),
+                  borderRadius: BorderRadius.circular(999),
+                ),
+              ),
+
+              const SizedBox(height: 16),
+
+              Text(
+                'اختر الطفل',
+                style: GoogleFonts.cairo(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w900,
+                  color: _heading,
+                ),
+              ),
+
+              const SizedBox(height: 8),
+
+              Expanded(
+                child: ListView.builder(
+                  itemCount: children.length,
+                  itemBuilder: (context, index) {
+                    final child = children[index];
+
+                    return ListTile(
+                      leading: CircleAvatar(
+                        backgroundColor: _purple,
+                        child: Text(
+                          child.name.characters.first,
+                          style: GoogleFonts.cairo(
+                            color: Colors.white,
+                            fontWeight: FontWeight.w900,
+                          ),
+                        ),
+                      ),
+                      title: Text(
+                        child.name,
+                        style: GoogleFonts.cairo(
+                          fontWeight: FontWeight.w700,
+                          color: _heading,
+                        ),
+                      ),
+                      trailing: _selectedChild.id == child.id
+                          ? const Icon(
+                              Icons.check_circle_rounded,
+                              color: _purple,
+                            )
+                          : null,
+                      onTap: () {
+                        Navigator.pop(ctx);
+
+                        if (_selectedChild.id == child.id) return;
+
+                        setState(() {
+                          _selectedChild = child;
+                          _hasFetchedOnce = false;
+                          _selectedAlertId = null;
+                        });
+
+                        context
+                            .read<NotificationsProvider>()
+                            .fetchNotifications(
+                              childName: child.name,
+                            );
+                      },
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -575,28 +977,39 @@ class _ReportsScreenState extends State<ReportsScreen> {
     );
   }
 
-  Widget _buildStatsRow(double scale) {
+  Widget _buildStatsRow(
+    double scale,
+    NotificationsProvider notifProvider,
+    List<_ReportAlert> allAlerts,
+  ) {
+    final emergencyCount =
+        allAlerts.where((a) => a.kind == _ReportAlertKind.emergency).length;
+    final dailyCount =
+        allAlerts.where((a) => a.kind == _ReportAlertKind.daily).length;
+
     final stats = <_ReportStat>[
-      const _ReportStat(
-        value: 'آمن',
+      // ✅ تعديل: بقت الحالة بتُحسب من allAlerts (المفلترة بالطفل المختار)
+      // مش من notifProvider.hasEmergencyNotifications
+      _ReportStat(
+        value: _currentStatus(allAlerts),
         label: 'الحالة الآن',
-        valueColor: _green,
-        backgroundColor: _greenSoft,
-        borderColor: Color(0xFFC8F4DF),
+        valueColor: _currentStatusColor(allAlerts),
+        backgroundColor: _currentStatusBg(allAlerts),
+        borderColor: _currentStatusBorder(allAlerts),
       ),
-      const _ReportStat(
-        value: '5',
+      _ReportStat(
+        value: '$dailyCount',
         label: 'تنبيه يومي',
         valueColor: _orange,
         backgroundColor: _orangeSoft,
-        borderColor: Color(0xFFF8DE9C),
+        borderColor: const Color(0xFFF8DE9C),
       ),
-      const _ReportStat(
-        value: '2',
+      _ReportStat(
+        value: '$emergencyCount',
         label: 'تنبيه طوارئ',
         valueColor: _red,
         backgroundColor: _redSoft,
-        borderColor: Color(0xFFFFCED5),
+        borderColor: const Color(0xFFFFCED5),
       ),
     ];
 
@@ -606,10 +1019,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
             (stat) => Expanded(
               child: Padding(
                 padding: EdgeInsets.symmetric(horizontal: 4 * scale),
-                child: _buildStatCard(
-                  stat: stat,
-                  scale: scale,
-                ),
+                child: _buildStatCard(stat: stat, scale: scale),
               ),
             ),
           )
@@ -640,7 +1050,9 @@ class _ReportsScreenState extends State<ReportsScreen> {
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: GoogleFonts.cairo(
-              fontSize: stat.value == 'آمن' ? 18 * scale : 20 * scale,
+              fontSize: stat.value == 'آمن' || stat.value == 'خطر'
+                  ? 18 * scale
+                  : 20 * scale,
               height: 1,
               fontWeight: FontWeight.w900,
               color: stat.valueColor,
@@ -787,9 +1199,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
       ),
       decoration: const BoxDecoration(
         color: Color(0xFFF1F3FA),
-        border: Border(
-          top: BorderSide(color: Color(0xFFE8EAF2)),
-        ),
+        border: Border(top: BorderSide(color: Color(0xFFE8EAF2))),
       ),
       child: Row(
         children: [
@@ -1012,8 +1422,9 @@ class _ReportsScreenState extends State<ReportsScreen> {
         color: _surface,
         borderRadius: cardRadius,
         border: Border.all(
-          color:
-              isEmergency ? const Color(0xFFFFDCE2) : const Color(0xFFE4F4EC),
+          color: isEmergency
+              ? const Color(0xFFFFDCE2)
+              : const Color(0xFFE4F4EC),
         ),
       ),
       child: Column(
@@ -1236,7 +1647,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
         );
       case _DailyStatusTone.warning:
         return const _DailyToneColors(
-          iconColor: _green,
+          iconColor: _orange,
           iconBackgroundColor: _orangeSoft,
           badgeTextColor: _orange,
           badgeBackgroundColor: _orangeSoft,
@@ -1245,7 +1656,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
         );
       case _DailyStatusTone.notice:
         return const _DailyToneColors(
-          iconColor: _green,
+          iconColor: _orange,
           iconBackgroundColor: _orangeSoft,
           badgeTextColor: _orange,
           badgeBackgroundColor: _orangeSoft,
@@ -1255,6 +1666,8 @@ class _ReportsScreenState extends State<ReportsScreen> {
     }
   }
 }
+
+// ─── Data classes ─────────────────────────────────────────────────────────────
 
 class _ReportStat {
   const _ReportStat({
@@ -1332,20 +1745,8 @@ class _DailyToneColors {
   final Color shadowColor;
 }
 
-enum _ReportAlertKind {
-  emergency,
-  daily,
-}
+enum _ReportAlertKind { emergency, daily }
 
-enum _ReportFilter {
-  all,
-  emergency,
-  daily,
-  today,
-}
+enum _ReportFilter { all, emergency, daily, today }
 
-enum _DailyStatusTone {
-  safe,
-  warning,
-  notice,
-}
+enum _DailyStatusTone { safe, warning, notice }

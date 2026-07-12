@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -33,20 +32,6 @@ class ChildDetailsScreen extends StatefulWidget {
   State<ChildDetailsScreen> createState() => _ChildDetailsScreenState();
 }
 
-class _BottomStatusPreset {
-  const _BottomStatusPreset({
-    required this.batteryPercentage,
-    required this.batteryLabel,
-    required this.isCharging,
-    required this.activityText,
-  });
-
-  final int batteryPercentage;
-  final String batteryLabel;
-  final bool isCharging;
-  final String activityText;
-}
-
 class _ChildDetailsScreenState extends State<ChildDetailsScreen> {
   static const Color _pageBackground = Color(0xFFF1F1F4);
   static const Color _headerStart = Color(0xFFD4D5E0);
@@ -62,40 +47,6 @@ class _ChildDetailsScreenState extends State<ChildDetailsScreen> {
   static const LatLng _fallbackMapCenter = LatLng(30.0444, 31.2357);
   static const TemporarySafeZoneStatusSource _safeZoneStatusSource =
       TemporarySafeZoneStatusSource();
-  static final math.Random _bottomStatusRandom = math.Random();
-  static final Map<String, _BottomStatusPreset> _bottomStatusByChild = {};
-  static const List<_BottomStatusPreset> _bottomStatusPresets = [
-    _BottomStatusPreset(
-      batteryPercentage: 78,
-      batteryLabel: 'البطارية جيدة',
-      isCharging: true,
-      activityText: 'ساكن لمدة 20 دقيقة',
-    ),
-    _BottomStatusPreset(
-      batteryPercentage: 50,
-      batteryLabel: 'بطارية متوسطة',
-      isCharging: true,
-      activityText: 'ساكن لمدة ساعة',
-    ),
-    _BottomStatusPreset(
-      batteryPercentage: 92,
-      batteryLabel: 'مشحونة بالكامل',
-      isCharging: false,
-      activityText: 'في حالة حركة الآن',
-    ),
-    _BottomStatusPreset(
-      batteryPercentage: 35,
-      batteryLabel: 'يفضل الشحن قريباً',
-      isCharging: false,
-      activityText: 'متحرك منذ 8 دقائق',
-    ),
-    _BottomStatusPreset(
-      batteryPercentage: 64,
-      batteryLabel: 'يشحن الآن',
-      isCharging: true,
-      activityText: 'ساكن لمدة 12 دقيقة',
-    ),
-  ];
 
   late Future<ChildModel?> _childFuture;
   late final DeviceLiveProvider _deviceLiveProvider;
@@ -463,7 +414,7 @@ class _ChildDetailsScreenState extends State<ChildDetailsScreen> {
             safeZoneStatus: safeZoneStatus,
           ),
           SizedBox(height: scaled(16)),
-          _buildBatteryPanel(child),
+          _buildBatteryPanel(latestReading),
         ],
       ),
     );
@@ -642,18 +593,45 @@ class _ChildDetailsScreenState extends State<ChildDetailsScreen> {
                       fontSize: scaled(15),
                       height: 1.2,
                       fontWeight: FontWeight.w800,
-                      color: _headingColor,
-                    ),
-                  ),
+color: _buildSafetyStatusColor(
+  latestReading,
+  safeZoneStatus,
+),                  ),
                 ),
-              ],
+            )],
             ),
           ),
         ],
       ),
     );
   }
+Color _buildSafetyStatusColor(
+  DeviceReading? reading,
+  SafeZoneStatus safeZoneStatus,
+) {
+  if (reading == null) {
+    return _headingColor;
+  }
 
+  if (reading.isSOSPressed) {
+    return _dangerRed;
+  }
+
+  if (reading.fallDetected) {
+    return _dangerRed;
+  }
+
+  if (reading.heartRateBPM != null &&
+      (reading.heartRateBPM! > 180 || reading.heartRateBPM! < 60)) {
+    return _dangerRed;
+  }
+
+  if (safeZoneStatus.isInside == false) {
+    return _warningOrange;
+  }
+
+  return _softGreen;
+}
   Widget _buildLocationPanel({
     required DeviceReading? latestReading,
     required DeviceLiveProvider deviceLiveProvider,
@@ -829,10 +807,9 @@ class _ChildDetailsScreenState extends State<ChildDetailsScreen> {
     );
   }
 
-  Widget _buildBatteryPanel(ChildModel child) {
+  Widget _buildBatteryPanel(DeviceReading? reading) {
     final scale = _screenScale(context);
     double scaled(double value) => value * scale;
-    final status = _resolveBottomStatus(child);
 
     return Container(
       width: double.infinity,
@@ -862,25 +839,19 @@ class _ChildDetailsScreenState extends State<ChildDetailsScreen> {
                   size: scaled(40),
                 ),
                 SizedBox(width: scaled(10)),
-                Icon(
-                  Icons.bolt_rounded,
-                  color: const Color(0xFFFFC300),
-                  size: scaled(32),
-                ),
-                SizedBox(width: scaled(10)),
                 Text(
-                  '${status.batteryPercentage}%',
+                  _buildBatteryText(reading),
                   style: GoogleFonts.cairo(
                     fontSize: scaled(24),
                     fontWeight: FontWeight.w800,
-                    color: _softGreen,
+                    color: _buildBatteryColor(reading),
                     height: 1,
                   ),
                 ),
                 SizedBox(width: scaled(12)),
                 Expanded(
                   child: Text(
-                    status.batteryLabel,
+                    _buildBatteryLabelText(reading),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     textAlign: TextAlign.right,
@@ -918,7 +889,7 @@ class _ChildDetailsScreenState extends State<ChildDetailsScreen> {
                   Padding(
                     padding: EdgeInsets.symmetric(horizontal: scaled(40)),
                     child: Text(
-                      status.activityText,
+                      _buildActivitySummaryText(reading),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       textAlign: TextAlign.center,
@@ -936,18 +907,6 @@ class _ChildDetailsScreenState extends State<ChildDetailsScreen> {
           ),
         ],
       ),
-    );
-  }
-
-  _BottomStatusPreset _resolveBottomStatus(ChildModel child) {
-    final childKey = child.id.trim().isNotEmpty
-        ? child.id.trim()
-        : '${child.name}-${child.birthDate}-${child.deviceId}';
-
-    return _bottomStatusByChild.putIfAbsent(
-      childKey,
-      () => _bottomStatusPresets[
-          _bottomStatusRandom.nextInt(_bottomStatusPresets.length)],
     );
   }
 
@@ -1080,17 +1039,23 @@ class _ChildDetailsScreenState extends State<ChildDetailsScreen> {
   }
 
   Color _buildStatusDotColor(
-    DeviceLiveProvider provider,
-    SafeZoneStatus safeZoneStatus,
-  ) {
-    final reading = provider.latestReading;
-    if (reading?.isSOSPressed == true || reading?.fallDetected == true) {
-      return _dangerRed;
-    }
+   DeviceLiveProvider provider,
+  SafeZoneStatus safeZoneStatus,
+) {
+  final reading = provider.latestReading;
 
-    if (provider.isReadingStale) {
-      return _warningOrange;
-    }
+  if (reading?.isSOSPressed == true || reading?.fallDetected == true) {
+    return _dangerRed;
+  }
+
+  if (reading?.heartRateBPM != null &&
+      (reading!.heartRateBPM! > 180 || reading.heartRateBPM! < 60)) {
+    return _dangerRed;
+  }
+
+  if (provider.isReadingStale) {
+    return _warningOrange;
+  }
 
     if (safeZoneStatus.isInside == false) {
       return _warningOrange;
@@ -1142,22 +1107,32 @@ class _ChildDetailsScreenState extends State<ChildDetailsScreen> {
     if (safeZoneStatus.isInside == false) {
       return 'الطفل خارج المنطقة الآمنة';
     }
+// فحص النبض أولاً
+if (reading.heartRateBPM != null) {
+  if (reading.heartRateBPM! > 180) {
+    return 'معدل نبض القلب مرتفع';
+  }
 
-    if (safeZoneStatus.isInside == true) {
-      final speed = reading.speed;
-      if (speed != null && speed > 0.1) {
-        return 'الطفل في حالة حركة آمنة';
-      }
+  if (reading.heartRateBPM! < 60) {
+    return 'معدل نبض القلب منخفض';
+  }
+}
 
-      return 'الطفل داخل المنطقة الآمنة';
-    }
+if (safeZoneStatus.isInside == true) {
+  final speed = reading.speed;
+  if (speed != null && speed > 0.1) {
+    return 'الطفل في حالة حركة';
+  }
 
-    final speed = reading.speed;
-    if (speed != null && speed > 0.1) {
-      return 'الطفل في حالة حركة آمنة';
-    }
+  return 'الطفل داخل المنطقة الآمنة';
+}
 
-    return 'الطفل ساكن حالياً';
+final speed = reading.speed;
+if (speed != null && speed > 0.1) {
+  return 'الطفل في حالة حركة';
+}
+
+return 'الطفل ساكن حالياً';
   }
 
   String _buildLocationNameText(
@@ -1213,7 +1188,6 @@ class _ChildDetailsScreenState extends State<ChildDetailsScreen> {
     return '${_formatCoordinate(latitude)}, ${_formatCoordinate(longitude)}';
   }
 
-  // ignore: unused_element
   String _buildBatteryText(DeviceReading? reading) {
     final batteryLevel = reading?.batteryLevel;
     if (batteryLevel == null) {
@@ -1223,7 +1197,6 @@ class _ChildDetailsScreenState extends State<ChildDetailsScreen> {
     return '$batteryLevel%';
   }
 
-  // ignore: unused_element
   Color _buildBatteryColor(DeviceReading? reading) {
     final batteryLevel = reading?.batteryLevel;
     if (batteryLevel == null) {
@@ -1238,7 +1211,23 @@ class _ChildDetailsScreenState extends State<ChildDetailsScreen> {
     return _softGreen;
   }
 
-  // ignore: unused_element
+  String _buildBatteryLabelText(DeviceReading? reading) {
+    final batteryLevel = reading?.batteryLevel;
+    if (batteryLevel == null) {
+      return 'في انتظار حالة البطارية';
+    }
+    if (batteryLevel <= 20) {
+      return 'يفضل الشحن قريباً';
+    }
+    if (batteryLevel <= 40) {
+      return 'بطارية متوسطة';
+    }
+    if (batteryLevel >= 90) {
+      return 'مشحونة بالكامل';
+    }
+    return 'البطارية جيدة';
+  }
+
   String _buildActivitySummaryText(DeviceReading? reading) {
     if (reading == null) {
       return 'في انتظار حالة النشاط';
@@ -1250,6 +1239,18 @@ class _ChildDetailsScreenState extends State<ChildDetailsScreen> {
 
     if (reading.fallDetected) {
       return 'تم رصد سقوط';
+    }
+
+    final serverActivity = reading.activityStatus?.toLowerCase();
+    if (serverActivity != null && serverActivity.isNotEmpty) {
+      if (serverActivity.contains('still')) {
+        return 'ساكن حالياً';
+      }
+      if (serverActivity.contains('walk') ||
+          serverActivity.contains('run') ||
+          serverActivity.contains('mov')) {
+        return 'في حالة حركة الآن';
+      }
     }
 
     final speed = reading.speed;
